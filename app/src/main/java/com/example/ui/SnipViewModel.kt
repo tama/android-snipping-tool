@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 sealed interface SnipUiState {
+    data object NeedsAccessibilitySetup : SnipUiState
     data object AwaitingConsent : SnipUiState
     data object Capturing : SnipUiState
     data class Selecting(val screenshot: Bitmap) : SnipUiState
@@ -57,6 +58,17 @@ class SnipViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    fun onNeedsAccessibilitySetup() {
+        copyInProgress = false
+        CaptureRepository.clear()
+        _uiState.value = SnipUiState.NeedsAccessibilitySetup
+    }
+
+    fun onStartingInstantCapture() {
+        copyInProgress = false
+        _uiState.value = SnipUiState.Capturing
     }
 
     fun onRequestingConsent() {

@@ -8,6 +8,7 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -22,6 +23,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.capture.QuickSnipAccessibilityService
 import com.example.capture.ScreenCaptureService
 import com.example.ui.SnipOverlayHost
 import com.example.ui.SnipUiState
@@ -31,6 +33,8 @@ import com.example.ui.theme.QuickSnipTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: SnipViewModel by viewModels()
+
+    private var awaitingSettingsReturn = false
 
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -57,7 +61,7 @@ class MainActivity : ComponentActivity() {
         configureTransparentEdgeToEdgeWindow()
 
         if (savedInstanceState == null) {
-            requestScreenCaptureConsent()
+            startBestCapturePath(fromTile = intent.getBooleanExtra(EXTRA_LAUNCHED_FROM_TILE, false))
         }
 
         setContent {
@@ -70,6 +74,7 @@ class MainActivity : ComponentActivity() {
                         is SnipUiState.Copied,
                         -> setSystemBarsVisible(visible = false)
 
+                        SnipUiState.NeedsAccessibilitySetup,
                         SnipUiState.AwaitingConsent,
                         SnipUiState.Capturing,
                         is SnipUiState.PermissionCancelled,
@@ -87,8 +92,14 @@ class MainActivity : ComponentActivity() {
                     onFullScreenSelected = { canvasSize ->
                         viewModel.commitFullScreen(this@MainActivity, canvasSize)
                     },
-                    onRetryConsent = {
+                    onOpenAccessibilitySettings = {
+                        openAccessibilitySettings()
+                    },
+                    onFallbackPopupCapture = {
                         requestScreenCaptureConsent()
+                    },
+                    onRetryCapture = {
+                        startBestCapturePath(fromTile = false)
                     },
                     onCancel = {
                         viewModel.cancelSession()
@@ -101,7 +112,58 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        requestScreenCaptureConsent()
+        awaitingSettingsReturn = false
+        startBestCapturePath(fromTile = intent.getBooleanExtra(EXTRA_LAUNCHED_FROM_TILE, false))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (awaitingSettingsReturn) {
+            awaitingSettingsReturn = false
+            if (QuickSnipAccessibilityService.isConnected) {
+                startInstantCapture(fromTile = false)
+            }
+        }
+    }
+
+    private fun startBestCapturePath(fromTile: Boolean) {
+        when {
+            QuickSnipAccessibilityService.isConnected -> {
+                startInstantCapture(fromTile)
+            }
+
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                viewModel.onNeedsAccessibilitySetup()
+            }
+
+            else -> {
+                requestScreenCaptureConsent()
+            }
+        }
+    }
+
+    private fun startInstantCapture(fromTile: Boolean) {
+        viewModel.onStartingInstantCapture()
+        val delayMs = if (fromTile) TILE_COLLAPSE_DELAY_MS else LAUNCHER_SETTLE_DELAY_MS
+        val started = QuickSnipAccessibilityService.requestScreenshot(delayMs)
+        if (!started) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                viewModel.onNeedsAccessibilitySetup()
+            } else {
+                requestScreenCaptureConsent()
+            }
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        awaitingSettingsReturn = true
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            awaitingSettingsReturn = false
+            requestScreenCaptureConsent()
+        }
     }
 
     private fun configureTransparentEdgeToEdgeWindow() {
@@ -168,5 +230,11 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
         }
+    }
+
+    companion object {
+        const val EXTRA_LAUNCHED_FROM_TILE = "extra_launched_from_tile"
+        private const val LAUNCHER_SETTLE_DELAY_MS = 80L
+        private const val TILE_COLLAPSE_DELAY_MS = 280L
     }
 }

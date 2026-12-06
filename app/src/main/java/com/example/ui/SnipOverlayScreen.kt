@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -36,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CenterFocusWeak
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropFree
@@ -44,9 +47,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,7 +101,9 @@ fun SnipOverlayHost(
     uiState: SnipUiState,
     onRegionSelected: (Rect, IntSize) -> Unit,
     onFullScreenSelected: (IntSize) -> Unit,
-    onRetryConsent: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onFallbackPopupCapture: () -> Unit,
+    onRetryCapture: () -> Unit,
     onCancel: () -> Unit,
 ) {
     BackHandler {
@@ -104,6 +111,14 @@ fun SnipOverlayHost(
     }
 
     when (uiState) {
+        SnipUiState.NeedsAccessibilitySetup -> {
+            AccessibilitySetupOverlay(
+                onEnableInstantCapture = onOpenAccessibilitySettings,
+                onCaptureOnceWithPopup = onFallbackPopupCapture,
+                onClose = onCancel,
+            )
+        }
+
         SnipUiState.AwaitingConsent,
         SnipUiState.Capturing,
         SnipUiState.Finished,
@@ -137,7 +152,7 @@ fun SnipOverlayHost(
         is SnipUiState.PermissionCancelled -> {
             PermissionCancelledOverlay(
                 reason = uiState.reason,
-                onRetry = onRetryConsent,
+                onRetry = onRetryCapture,
                 onClose = onCancel,
             )
         }
@@ -476,6 +491,114 @@ private fun SnipTopHudBar(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccessibilitySetupOverlay(
+    onEnableInstantCapture: () -> Unit,
+    onCaptureOnceWithPopup: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SnipScrim)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose,
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(24.dp),
+    ) {
+        Surface(
+            color = SnipHudSurface,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, SnipHudBorder),
+            shadowElevation = 12.dp,
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .testTag("accessibility_setup_card"),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = SnipCyan,
+                    modifier = Modifier.size(30.dp),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.setup_card_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SnipWhite,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.setup_card_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = onEnableInstantCapture,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SnipCyan,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("enable_instant_capture_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_enable_instant),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onCaptureOnceWithPopup,
+                    border = BorderStroke(1.dp, SnipHudBorder),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("capture_once_popup_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_capture_once_popup),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SnipWhite,
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                TextButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("close_setup_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_close),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
