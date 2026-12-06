@@ -18,6 +18,8 @@
     <string name="status_copy_failed">Could not copy image</string>
     <string name="status_capture_failed">Screen capture failed</string>
     <string name="status_capture_cooldown">Wait a moment before snipping again</string>
+    <string name="action_share">Share</string>
+    <string name="share_chooser_title">Share snip</string>
 
     <string name="accessibility_service_description">Allows QuickSnip to capture your screen instantly without the system screen-share popup. QuickSnip does not read or inspect app content.</string>
     <string name="setup_card_title">Enable instant snipping</string>

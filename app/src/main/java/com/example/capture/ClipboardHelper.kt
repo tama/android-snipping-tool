@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.net.Uri
 import androidx.compose.ui.unit.IntSize
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
@@ -13,6 +14,11 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+data class CopiedSnip(
+    val uri: Uri,
+    val pixelSize: IntSize,
+)
 
 /**
  * Crops the selected screen region and writes it as a lossless PNG to the app's
@@ -27,7 +33,7 @@ object ClipboardHelper {
         context: Context,
         sourceBitmap: Bitmap,
         cropRect: Rect,
-    ): Result<IntSize> = runCatching {
+    ): Result<CopiedSnip> = runCatching {
         val clampedLeft = cropRect.left.coerceIn(0, sourceBitmap.width - 1)
         val clampedTop = cropRect.top.coerceIn(0, sourceBitmap.height - 1)
         val clampedRight = cropRect.right.coerceIn(clampedLeft + 1, sourceBitmap.width)
@@ -77,7 +83,10 @@ object ClipboardHelper {
             clipboard.setPrimaryClip(clipData)
         }
 
-        IntSize(cropWidth, cropHeight)
+        CopiedSnip(
+            uri = uri,
+            pixelSize = IntSize(cropWidth, cropHeight),
+        )
     }
 
     private fun pruneOldSnips(snipsDir: File) {

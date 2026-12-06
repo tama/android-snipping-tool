@@ -70,13 +70,12 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(uiState) {
                     when (uiState) {
-                        is SnipUiState.Selecting,
-                        is SnipUiState.Copied,
-                        -> setSystemBarsVisible(visible = false)
+                        is SnipUiState.Selecting -> setSystemBarsVisible(visible = false)
 
                         SnipUiState.NeedsAccessibilitySetup,
                         SnipUiState.AwaitingConsent,
                         SnipUiState.Capturing,
+                        is SnipUiState.ToastFallback,
                         is SnipUiState.PermissionCancelled,
                         -> setSystemBarsVisible(visible = true)
 
@@ -89,14 +88,20 @@ class MainActivity : ComponentActivity() {
                     onRegionSelected = { rect, canvasSize ->
                         viewModel.commitRegionSelection(this@MainActivity, rect, canvasSize)
                     },
-                    onFullScreenSelected = { canvasSize ->
-                        viewModel.commitFullScreen(this@MainActivity, canvasSize)
+                    onFullScreenSelected = {
+                        viewModel.commitFullScreen(this@MainActivity)
                     },
                     onOpenAccessibilitySettings = {
                         openAccessibilitySettings()
                     },
                     onFallbackPopupCapture = {
                         requestScreenCaptureConsent()
+                    },
+                    onShareSnip = {
+                        viewModel.shareFromFallbackToast(this@MainActivity)
+                    },
+                    onDismissToast = {
+                        viewModel.dismissFallbackToast()
                     },
                     onRetryCapture = {
                         startBestCapturePath(fromTile = false)

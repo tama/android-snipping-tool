@@ -2,6 +2,7 @@ package com.example.capture
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,16 +15,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Minimal, least-privilege AccessibilityService dedicated strictly to zero-popup screenshot
- * capture via [AccessibilityService.takeScreenshot] on Android 11+ (API 30+).
+ * capture via [AccessibilityService.takeScreenshot] on Android 11+ (API 30+) and presenting the
+ * non-modal touch-passthrough confirmation toast after capture.
  * Does not inspect window content or listen to accessibility events.
  */
 class QuickSnipAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val captureInFlight = AtomicBoolean(false)
+    private var toastController: FloatingToastController? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        toastController = FloatingToastController(this)
         serviceRef = WeakReference(this)
     }
 
@@ -36,12 +40,16 @@ class QuickSnipAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        toastController?.dismissImmediate()
+        toastController = null
         clearReference()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        toastController?.dismissImmediate()
+        toastController = null
         clearReference()
         super.onDestroy()
     }
@@ -52,9 +60,25 @@ class QuickSnipAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun showToast(imageUri: Uri) {
+        val controller = toastController ?: FloatingToastController(this).also {
+            toastController = it
+        }
+        controller.show(imageUri) { uri ->
+            ShareHelper.shareImage(
+                context = this,
+                imageUri = uri,
+                fromService = true,
+            )
+        }
+    }
+
     @RequiresApi(Build.VERSION_CODES.R)
     private fun captureNow(delayMs: Long) {
         if (!captureInFlight.compareAndSet(false, true)) return
+
+        // Ensure no lingering confirmation toast is visible when grabbing the next frame.
+        toastController?.dismissImmediate()
 
         CaptureRepository.markCapturing()
         mainHandler.removeCallbacksAndMessages(null)
@@ -120,6 +144,12 @@ class QuickSnipAccessibilityService : AccessibilityService() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
             val service = serviceRef?.get() ?: return false
             service.captureNow(delayMs)
+            return true
+        }
+
+        fun showCopiedToast(imageUri: Uri): Boolean {
+            val service = serviceRef?.get() ?: return false
+            service.showToast(imageUri)
             return true
         }
     }

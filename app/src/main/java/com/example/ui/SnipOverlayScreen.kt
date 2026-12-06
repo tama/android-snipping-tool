@@ -3,11 +3,12 @@ package com.example.ui
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -19,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -51,7 +55,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -80,10 +84,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.capture.FloatingToastController
 import com.example.ui.theme.SnipCyan
 import com.example.ui.theme.SnipEmerald
 import com.example.ui.theme.SnipHudBorder
@@ -100,14 +106,20 @@ private const val MIN_SELECTION_DP = 14f
 fun SnipOverlayHost(
     uiState: SnipUiState,
     onRegionSelected: (Rect, IntSize) -> Unit,
-    onFullScreenSelected: (IntSize) -> Unit,
+    onFullScreenSelected: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onFallbackPopupCapture: () -> Unit,
+    onShareSnip: () -> Unit,
+    onDismissToast: () -> Unit,
     onRetryCapture: () -> Unit,
     onCancel: () -> Unit,
 ) {
     BackHandler {
-        onCancel()
+        if (uiState is SnipUiState.ToastFallback) {
+            onDismissToast()
+        } else {
+            onCancel()
+        }
     }
 
     when (uiState) {
@@ -130,22 +142,16 @@ fun SnipOverlayHost(
         is SnipUiState.Selecting -> {
             SnipSelectionCanvas(
                 screenshot = uiState.screenshot,
-                copiedRect = null,
-                copiedPixelSize = null,
                 onRegionSelected = onRegionSelected,
                 onFullScreenSelected = onFullScreenSelected,
                 onCancel = onCancel,
             )
         }
 
-        is SnipUiState.Copied -> {
-            SnipSelectionCanvas(
-                screenshot = uiState.screenshot,
-                copiedRect = uiState.highlightRect,
-                copiedPixelSize = uiState.pixelSize,
-                onRegionSelected = { _, _ -> },
-                onFullScreenSelected = {},
-                onCancel = onCancel,
+        is SnipUiState.ToastFallback -> {
+            CopiedToastFallbackOverlay(
+                onShare = onShareSnip,
+                onDismiss = onDismissToast,
             )
         }
 
@@ -162,10 +168,8 @@ fun SnipOverlayHost(
 @Composable
 private fun SnipSelectionCanvas(
     screenshot: Bitmap,
-    copiedRect: Rect?,
-    copiedPixelSize: IntSize?,
     onRegionSelected: (Rect, IntSize) -> Unit,
-    onFullScreenSelected: (IntSize) -> Unit,
+    onFullScreenSelected: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val imageBitmap = remember(screenshot) { screenshot.asImageBitmap() }
@@ -178,33 +182,18 @@ private fun SnipSelectionCanvas(
     var dragCurrent by remember { mutableStateOf<Offset?>(null) }
     var isDragging by remember { mutableStateOf(false) }
 
-    val activeRect: Rect? = remember(dragStart, dragCurrent, copiedRect, canvasSize) {
-        copiedRect ?: run {
-            val start = dragStart ?: return@run null
-            val current = dragCurrent ?: return@run null
-            val maxW = canvasSize.width.toFloat().coerceAtLeast(1f)
-            val maxH = canvasSize.height.toFloat().coerceAtLeast(1f)
-            Rect(
-                left = min(start.x, current.x).coerceIn(0f, maxW),
-                top = min(start.y, current.y).coerceIn(0f, maxH),
-                right = max(start.x, current.x).coerceIn(0f, maxW),
-                bottom = max(start.y, current.y).coerceIn(0f, maxH),
-            )
-        }
+    val activeRect: Rect? = remember(dragStart, dragCurrent, canvasSize) {
+        val start = dragStart ?: return@remember null
+        val current = dragCurrent ?: return@remember null
+        val maxW = canvasSize.width.toFloat().coerceAtLeast(1f)
+        val maxH = canvasSize.height.toFloat().coerceAtLeast(1f)
+        Rect(
+            left = min(start.x, current.x).coerceIn(0f, maxW),
+            top = min(start.y, current.y).coerceIn(0f, maxH),
+            right = max(start.x, current.x).coerceIn(0f, maxW),
+            bottom = max(start.y, current.y).coerceIn(0f, maxH),
+        )
     }
-
-    // Crisp shutter flash animation when copied
-    var flashTriggered by remember { mutableStateOf(false) }
-    LaunchedEffect(copiedRect) {
-        if (copiedRect != null) {
-            flashTriggered = true
-        }
-    }
-    val flashAlpha by animateFloatAsState(
-        targetValue = if (flashTriggered) 0f else 0.45f,
-        animationSpec = tween(durationMillis = 280),
-        label = "shutter_flash",
-    )
 
     Box(
         modifier = Modifier
@@ -216,9 +205,7 @@ private fun SnipSelectionCanvas(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(copiedRect == null, canvasSize) {
-                    if (copiedRect != null) return@pointerInput
-
+                .pointerInput(canvasSize) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = true)
                         val startPoint = down.position
@@ -309,26 +296,17 @@ private fun SnipSelectionCanvas(
                         )
                     }
 
-                    // Shutter flash highlight right upon copy
-                    if (copiedRect != null && flashAlpha > 0.01f) {
-                        drawRect(
-                            color = Color.White.copy(alpha = flashAlpha),
-                            topLeft = rect.topLeft,
-                            size = rect.size,
-                        )
-                    }
-
                     // Crisp high-contrast border + electric cyan corner brackets
                     drawSelectionFrame(
                         rect = rect,
-                        accentColor = if (copiedRect != null) SnipEmerald else SnipCyan,
+                        accentColor = SnipCyan,
                     )
                 }
             }
         }
 
         // Live pixel dimensions badge anchored cleanly near selection box
-        if (activeRect != null && activeRect.width >= minSelectionPx && activeRect.height >= minSelectionPx && copiedRect == null) {
+        if (activeRect != null && activeRect.width >= minSelectionPx && activeRect.height >= minSelectionPx) {
             val scaleX = if (canvasSize.width > 0) screenshot.width.toFloat() / canvasSize.width else 1f
             val scaleY = if (canvasSize.height > 0) screenshot.height.toFloat() / canvasSize.height else 1f
             val pixelW = (activeRect.width * scaleX).roundToInt().coerceAtLeast(1)
@@ -367,7 +345,7 @@ private fun SnipSelectionCanvas(
 
         // Minimalist floating top HUD pill (hides immediately while dragging so view stays unobstructed)
         AnimatedVisibility(
-            visible = !isDragging && copiedRect == null,
+            visible = !isDragging,
             enter = fadeIn(animationSpec = tween(140)),
             exit = fadeOut(animationSpec = tween(90)),
             modifier = Modifier
@@ -378,34 +356,70 @@ private fun SnipSelectionCanvas(
             SnipTopHudBar(
                 onFullScreenClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onFullScreenSelected(canvasSize)
+                    onFullScreenSelected()
                 },
                 onCancelClick = onCancel,
             )
         }
+    }
+}
 
-        // Instant "Copied to clipboard" confirmation pill
+@Composable
+private fun CopiedToastFallbackOverlay(
+    onShare: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var visible by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(1f) }
+
+    LaunchedEffect(Unit) {
+        visible = true
+        progress.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(
+                durationMillis = FloatingToastController.TOAST_DURATION_MS.toInt(),
+                easing = LinearEasing,
+            ),
+        )
+    }
+
+    Box(
+        contentAlignment = Alignment.BottomCenter,
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            )
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 20.dp, vertical = 24.dp),
+    ) {
         AnimatedVisibility(
-            visible = copiedPixelSize != null,
-            enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.92f, animationSpec = tween(150)),
-            exit = fadeOut(tween(150)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = 16.dp),
+            visible = visible,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+            exit = fadeOut(tween(160)),
         ) {
-            copiedPixelSize?.let { size ->
-                Surface(
-                    color = SnipHudSurface,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, SnipEmerald.copy(alpha = 0.65f)),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.testTag("copied_confirmation_pill"),
-                ) {
+            val pillShape = RoundedCornerShape(24.dp)
+            Surface(
+                color = SnipHudSurface,
+                shape = pillShape,
+                border = BorderStroke(1.dp, SnipHudBorder),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .width(IntrinsicSize.Max)
+                    .clip(pillShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .testTag("copied_floating_toast"),
+            ) {
+                Box(modifier = Modifier.width(IntrinsicSize.Max)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
@@ -413,15 +427,59 @@ private fun SnipSelectionCanvas(
                             tint = SnipEmerald,
                             modifier = Modifier.size(18.dp),
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = stringResource(R.string.status_copied),
                             style = MaterialTheme.typography.labelLarge,
                             color = SnipWhite,
+                            maxLines = 1,
                         )
-                        Text(
-                            text = stringResource(R.string.hud_selection_dimensions, size.width, size.height),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(20.dp)
+                                .background(SnipHudBorder),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(onClick = onShare)
+                                .padding(horizontal = 12.dp)
+                                .testTag("share_snip_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = null,
+                                tint = SnipCyan,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.action_share),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SnipCyan,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    // Subtle 2dp 5-second countdown bar along the bottom edge
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(SnipCyan.copy(alpha = 0.16f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                                .height(2.dp)
+                                .background(SnipCyan),
                         )
                     }
                 }

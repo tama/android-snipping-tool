@@ -10,7 +10,12 @@ import androidx.lifecycle.viewModelScope
 import com.example.capture.CaptureEvent
 import com.example.capture.CaptureRepository
 import com.example.capture.ClipboardHelper
+import com.example.capture.CopiedSnip
+import com.example.capture.FloatingToastController
+import com.example.capture.QuickSnipAccessibilityService
+import com.example.capture.ShareHelper
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,11 +27,7 @@ sealed interface SnipUiState {
     data object AwaitingConsent : SnipUiState
     data object Capturing : SnipUiState
     data class Selecting(val screenshot: Bitmap) : SnipUiState
-    data class Copied(
-        val screenshot: Bitmap,
-        val highlightRect: Rect,
-        val pixelSize: IntSize,
-    ) : SnipUiState
+    data class ToastFallback(val copiedSnip: CopiedSnip) : SnipUiState
     data class PermissionCancelled(val reason: String? = null) : SnipUiState
     data object Finished : SnipUiState
 }
@@ -37,6 +38,7 @@ class SnipViewModel : ViewModel() {
     val uiState: StateFlow<SnipUiState> = _uiState.asStateFlow()
 
     private var copyInProgress = false
+    private var toastTimerJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -44,14 +46,17 @@ class SnipViewModel : ViewModel() {
                 when (event) {
                     CaptureEvent.Idle -> Unit
                     CaptureEvent.Capturing -> {
+                        cancelToastTimer()
                         copyInProgress = false
                         _uiState.value = SnipUiState.Capturing
                     }
                     is CaptureEvent.Captured -> {
+                        cancelToastTimer()
                         copyInProgress = false
                         _uiState.value = SnipUiState.Selecting(event.bitmap)
                     }
                     is CaptureEvent.Failed -> {
+                        cancelToastTimer()
                         copyInProgress = false
                         _uiState.value = SnipUiState.PermissionCancelled(event.reason)
                     }
@@ -61,23 +66,27 @@ class SnipViewModel : ViewModel() {
     }
 
     fun onNeedsAccessibilitySetup() {
+        cancelToastTimer()
         copyInProgress = false
         CaptureRepository.clear()
         _uiState.value = SnipUiState.NeedsAccessibilitySetup
     }
 
     fun onStartingInstantCapture() {
+        cancelToastTimer()
         copyInProgress = false
         _uiState.value = SnipUiState.Capturing
     }
 
     fun onRequestingConsent() {
+        cancelToastTimer()
         copyInProgress = false
         CaptureRepository.clear()
         _uiState.value = SnipUiState.AwaitingConsent
     }
 
     fun onConsentCancelled() {
+        cancelToastTimer()
         CaptureRepository.clear()
         _uiState.value = SnipUiState.PermissionCancelled()
     }
@@ -105,36 +114,45 @@ class SnipViewModel : ViewModel() {
             context = context,
             bitmap = bitmap,
             pixelRect = pixelRect,
-            highlightRect = selectionRect,
         )
     }
 
-    fun commitFullScreen(context: Context, canvasSize: IntSize) {
+    fun commitFullScreen(context: Context) {
         val current = _uiState.value as? SnipUiState.Selecting ?: return
         if (copyInProgress) return
 
         val bitmap = current.screenshot
         val pixelRect = AndroidRect(0, 0, bitmap.width, bitmap.height)
-        val highlightRect = Rect(
-            left = 0f,
-            top = 0f,
-            right = canvasSize.width.toFloat().coerceAtLeast(1f),
-            bottom = canvasSize.height.toFloat().coerceAtLeast(1f),
-        )
 
         performCopy(
             context = context,
             bitmap = bitmap,
             pixelRect = pixelRect,
-            highlightRect = highlightRect,
         )
+    }
+
+    fun shareFromFallbackToast(context: Context) {
+        val current = _uiState.value as? SnipUiState.ToastFallback ?: return
+        cancelToastTimer()
+        ShareHelper.shareImage(
+            context = context,
+            imageUri = current.copiedSnip.uri,
+            fromService = false,
+        )
+        CaptureRepository.clear()
+        _uiState.value = SnipUiState.Finished
+    }
+
+    fun dismissFallbackToast() {
+        cancelToastTimer()
+        CaptureRepository.clear()
+        _uiState.value = SnipUiState.Finished
     }
 
     private fun performCopy(
         context: Context,
         bitmap: Bitmap,
         pixelRect: AndroidRect,
-        highlightRect: Rect,
     ) {
         copyInProgress = true
         val appContext = context.applicationContext
@@ -145,15 +163,17 @@ class SnipViewModel : ViewModel() {
                 cropRect = pixelRect,
             )
             result.fold(
-                onSuccess = { copiedSize ->
-                    _uiState.value = SnipUiState.Copied(
-                        screenshot = bitmap,
-                        highlightRect = highlightRect,
-                        pixelSize = copiedSize,
-                    )
-                    delay(COPIED_CONFIRMATION_DELAY_MS)
+                onSuccess = { copiedSnip ->
                     CaptureRepository.clear()
-                    _uiState.value = SnipUiState.Finished
+                    val shownViaOverlay = QuickSnipAccessibilityService.showCopiedToast(copiedSnip.uri)
+                    if (shownViaOverlay) {
+                        // Overlay runs in the Accessibility service; close Activity immediately
+                        // so background apps are interactive right away.
+                        _uiState.value = SnipUiState.Finished
+                    } else {
+                        _uiState.value = SnipUiState.ToastFallback(copiedSnip)
+                        startFallbackAutoDismissTimer()
+                    }
                 },
                 onFailure = { error ->
                     copyInProgress = false
@@ -164,17 +184,29 @@ class SnipViewModel : ViewModel() {
         }
     }
 
+    private fun startFallbackAutoDismissTimer() {
+        cancelToastTimer()
+        toastTimerJob = viewModelScope.launch {
+            delay(FloatingToastController.TOAST_DURATION_MS)
+            CaptureRepository.clear()
+            _uiState.value = SnipUiState.Finished
+        }
+    }
+
+    private fun cancelToastTimer() {
+        toastTimerJob?.cancel()
+        toastTimerJob = null
+    }
+
     fun cancelSession() {
+        cancelToastTimer()
         CaptureRepository.clear()
         _uiState.value = SnipUiState.Finished
     }
 
     override fun onCleared() {
+        cancelToastTimer()
         CaptureRepository.clear()
         super.onCleared()
-    }
-
-    companion object {
-        private const val COPIED_CONFIRMATION_DELAY_MS = 450L
     }
 }
